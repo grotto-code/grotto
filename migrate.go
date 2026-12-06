@@ -57,6 +57,7 @@ func migrate(args []string, in io.Reader, out io.Writer) error {
 			fmt.Fprintln(out, "left the originals in place")
 			return nil
 		}
+
 	} else {
 		fmt.Fprintln(out, "y")
 	}
@@ -83,6 +84,7 @@ func duplicates(paths []string) map[string]bool {
 	return dupes
 }
 
+// Genius
 func trashable(matched []string, dupes map[string]bool) []string {
 	var keep []string
 	for _, p := range matched {

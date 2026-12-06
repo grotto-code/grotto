@@ -72,3 +72,41 @@ func TestMirror(t *testing.T) {
 		t.Fatal("close not exported on top of the old activity")
 	}
 }
+
+// mirroring straight from a repo URL leaves no clone behind and still exports the PRs
+func TestMirrorFrom(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	src, dst, work := filepath.Join(root, "src.git"), filepath.Join(root, "dst.git"), filepath.Join(root, "work")
+	sh := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	sh(root, "init", "-q", "--bare", "-b", "main", src)
+	sh(root, "init", "-q", "--bare", "-b", "main", dst)
+	sh(root, "init", "-q", "-b", "main", work)
+	os.WriteFile(filepath.Join(work, "README"), []byte("hi"), 0o644)
+	sh(work, "add", "README")
+	sh(work, "commit", "-qm", "add README")
+	t.Chdir(work)
+	if err := run([]string{"pr", "create", "--base", "main", "--head", "main", "--title", "Kept"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	sh(work, "push", "-q", src, "main", "refs/grotto/*:refs/grotto/*")
+	t.Chdir(root)
+	if err := run([]string{"mirror", "--repo", "file://" + src, dst}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if sh(dst, "rev-parse", "main") != sh(work, "rev-parse", "main") || !strings.Contains(sh(dst, "show", "grotto-activity:prs/1.md"), "Kept") {
+		t.Fatal("mirror from repo URL missed main or the PR")
+	}
+	if left, _ := os.ReadDir(filepath.Join(root, "run", "grotto")); len(left) != 0 {
+		t.Fatalf("temp clone left behind: %v", left)
+	}
+}

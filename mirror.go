@@ -1,3 +1,5 @@
+// Reviewed the auth flow - didn't find anything catastrophically bad but be mindful of error handling in 'func mirrorFrom()' :P, it seems it can put plaintext on disk, this is why you review your code people.
+
 package main
 
 import (
@@ -28,6 +30,40 @@ func mirror(remote string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Mirrored to %s, activity on branch grotto-activity (%s)\n", remote, commit[:7])
 	return nil
+}
+
+// mirrorFrom mirrors a Drive repo without a working copy: a bare clone in $XDG_RUNTIME_DIR (RAM, so the
+// plaintext never reaches the disk), the usual mirror push, then the clone is deleted, also on failure
+func mirrorFrom(repo, remote string, out io.Writer) error {
+	base, err := runtimeDir()
+	if err != nil {
+		return fmt.Errorf("no RAM folder for the clone: %w", err)
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(base, "mirror-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	dir := tmp + "/repo.git"
+	if err := gitLoud("clone", "--bare", "-q", repoURL(repo), dir); err != nil {
+		return err
+	}
+	// a clone only brings branches and tags; the PR chains are needed for the activity pages
+	if _, err := git("-C", dir, "fetch", "-q", "origin", "refs/grotto/*:refs/grotto/*"); err != nil {
+		return fmt.Errorf("fetching PRs failed, activity left as it was: %w", err)
+	}
+	back, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(dir); err != nil {
+		return err
+	}
+	defer os.Chdir(back)
+	return mirror(remote, out)
 }
 
 // activityCommit reuses the last activity commit when nothing changed, else adds one on top of it

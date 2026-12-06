@@ -1,5 +1,8 @@
 // grotto is a gh-like CLI for Grotto: PRs and activity stored as git refs inside
 // encrypted (git-remote-gcrypt) repos on Google Drive. No server.
+
+// I spend more time reviewing claude's code than writing it myself >:c
+
 package main
 
 import (
@@ -48,6 +51,7 @@ const usage = `usage:
   grotto log [-n N]
   grotto sync
   grotto mirror <remote or url>
+  grotto mirror --repo <drive repo> <remote or url>
 `
 
 func main() {
@@ -120,6 +124,8 @@ func run(args []string, out io.Writer) error {
 		return syncRefs(out)
 	case cmd == "mirror" && len(rest) == 1:
 		return mirror(rest[0], out)
+	case cmd == "mirror" && len(rest) == 3 && rest[0] == "--repo":
+		return mirrorFrom(rest[1], rest[2], out)
 	}
 	return errors.New(usage)
 }
