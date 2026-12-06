@@ -193,12 +193,14 @@ func showProgress(in io.Reader, out io.Writer) {
 		if strings.TrimSpace(line) == "" || strings.Contains(line, "rclone support is experimental") || strings.Contains(line, "Early adoptors only") {
 			continue
 		}
-		if bar, pct, ok := progressBar(line); ok {
+		// redraw in place, 100% included; the next text line ends the bar
+		if bar, _, ok := progressBar(line); ok {
 			fmt.Fprintf(out, "\r\033[2K%s", bar)
-			drawing = pct < 100
-			if !drawing {
-				fmt.Fprintln(out)
-			}
+			drawing = true
+			continue
+		}
+		// stats with no percent yet (0 B / 0 B) carry nothing to draw
+		if strings.Contains(line, "NOTICE:") && strings.Contains(line, "ETA") {
 			continue
 		}
 		if drawing {
@@ -275,10 +277,19 @@ func clone(args []string) error {
 	return nil
 }
 
+var warned bool
+
+// a Drive push takes minutes, and quitting midway can leave packs without the manifest that lists them
+func warnDontExit() {
+	if !warned {
+		fmt.Fprintln(os.Stderr, "[PLEASE DO NOT EXIT THIS PROCESS UNTIL THE TERMINAL SELF-EXITS]")
+		warned = true
+	}
+}
+
 // pushAll pushes the given branches (nil = all) and every refs/grotto ref.
 func pushAll(branches []string) error {
-	// a Drive push takes minutes, and quitting midway can leave packs without the manifest that lists them
-	fmt.Fprintln(os.Stderr, "[PLEASE DO NOT EXIT THIS PROCESS UNTIL THE TERMINAL SELF-EXITS]")
+	warnDontExit()
 	// one push for branches and PR refs: each gcrypt push pays a full manifest fetch and upload round
 	args := append([]string{"push", "origin"}, branches...)
 	if branches == nil {

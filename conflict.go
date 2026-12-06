@@ -122,6 +122,7 @@ func upToDate(branches []string) bool {
 // push checks for commits on Drive first, then offers rebase, force or abort
 func push(args []string, in io.Reader, out io.Writer) error {
 	args, flag := takeFlags(args, map[string]string{"--rebase": "p", "--force": "f"})
+	warnDontExit()
 	warnNested(out)
 	r := bufio.NewReader(in)
 	if err := ensureRemote(r, out); err != nil {

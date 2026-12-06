@@ -143,6 +143,7 @@ func TestShowProgress(t *testing.T) {
 		"gcrypt: Setting up new repository\n" +
 		"<5>NOTICE:     1.027 MiB / 2.861 MiB, 36%, 1.027 MiB/s, ETA 1s\r" +
 		"<5>NOTICE:     2.861 MiB / 2.861 MiB, 100%, 1.014 MiB/s, ETA 0s\r" +
+		"<5>NOTICE:           0 B / 0 B, -, 0 B/s, ETA -\r" +
 		"gcrypt: Encrypting to: -r ABC\n"
 	var out bytes.Buffer
 	showProgress(strings.NewReader(in), &out)
