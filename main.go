@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ const usage = `usage:
   grotto repo list
   grotto repo create <name>
   grotto repo delete <name>
+  grotto repo status
   grotto encrypt [name]
   grotto clone <repo> [dir]
   grotto push [branch...] [--rebase|--force]
@@ -47,6 +50,14 @@ const usage = `usage:
 `
 
 func main() {
+	// a shell opened before a rename may point RCLONE_CONFIG at a file that is gone; use the opened config instead
+	if p, err := runtimePath(); err == nil {
+		if _, err := os.Stat(os.Getenv("RCLONE_CONFIG")); err != nil {
+			if _, err := os.Stat(p); err == nil {
+				os.Setenv("RCLONE_CONFIG", p)
+			}
+		}
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "grotto:", err)
 		os.Exit(1)
@@ -60,6 +71,8 @@ func run(args []string, out io.Writer) error {
 	switch cmd, rest := args[0], args[1:]; {
 	case cmd == "repo" && len(rest) > 0 && rest[0] == "list":
 		return repoList(out)
+	case cmd == "repo" && len(rest) == 1 && rest[0] == "status":
+		return repoStatus(out)
 	case cmd == "repo" && len(rest) == 2 && rest[0] == "delete":
 		return repoDelete(rest[1], os.Stdin, out)
 	case cmd == "repo" && len(rest) == 2 && rest[0] == "create":
@@ -121,15 +134,79 @@ func gitLoud(args ...string) error {
 	return nil
 }
 
-// gitProgress is gitLoud with rclone progress on, so gcrypt uploads show bytes, percent and ETA.
+// gitProgress runs git with rclone stats turned into one progress bar, so gcrypt uploads show percent, speed and ETA
 func gitProgress(args ...string) error {
+	start := time.Now()
 	cmd := exec.Command("git", args...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	cmd.Env = append(os.Environ(), "RCLONE_PROGRESS=true", "RCLONE_STATS_ONE_LINE=true")
-	if err := cmd.Run(); err != nil {
+	cmd.Stdout = os.Stderr
+	cmd.Env = append(os.Environ(), "RCLONE_PROGRESS=false", "RCLONE_STATS=1s", "RCLONE_STATS_ONE_LINE=true", "RCLONE_STATS_LOG_LEVEL=NOTICE",
+		// gcrypt probes files that may not exist yet; whole-command retries made each miss take three round trips
+		"RCLONE_RETRIES=1")
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	showProgress(pipe, os.Stderr)
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("git %s: %v", strings.Join(args, " "), err)
 	}
+	if args[0] == "push" {
+		fmt.Fprintf(os.Stderr, "done in %s\n", time.Since(start).Round(time.Second))
+	}
 	return nil
+}
+
+var statsLine = regexp.MustCompile(`NOTICE:\s+(\S+ \S+) / (\S+ \S+), (\d+)%, (\S+ \S+), ETA (\S+)`)
+
+// progressBar turns one rclone stats line into a bar; ok is false for any other line
+func progressBar(line string) (string, int, bool) {
+	m := statsLine.FindStringSubmatch(line)
+	if m == nil {
+		return "", 0, false
+	}
+	pct, _ := strconv.Atoi(m[3])
+	filled := pct * 24 / 100
+	return fmt.Sprintf("  [%s%s] %3d%%  %s / %s  %s  ETA %s", strings.Repeat("#", filled), strings.Repeat("-", 24-filled), pct, m[1], m[2], m[4], m[5]), pct, true
+}
+
+// showProgress copies git and gcrypt output, redrawing stats lines in place and dropping gcrypt's rclone warnings
+func showProgress(in io.Reader, out io.Writer) {
+	sc := bufio.NewScanner(in)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	drawing := false
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.TrimSpace(line) == "" || strings.Contains(line, "rclone support is experimental") || strings.Contains(line, "Early adoptors only") {
+			continue
+		}
+		if bar, pct, ok := progressBar(line); ok {
+			fmt.Fprintf(out, "\r\033[2K%s", bar)
+			drawing = pct < 100
+			if !drawing {
+				fmt.Fprintln(out)
+			}
+			continue
+		}
+		if drawing {
+			fmt.Fprintln(out)
+			drawing = false
+		}
+		fmt.Fprintln(out, line)
+	}
+	if drawing {
+		fmt.Fprintln(out)
+	}
 }
 
 // ---- repos ----

@@ -39,7 +39,7 @@ func rclone(args ...string) (string, error) {
 	cmd := exec.Command("rclone", args...)
 	cmd.Stderr = os.Stderr
 	// the agent speaks JSON on stdout, so progress inherited from grotto push must stay off
-	cmd.Env = append(os.Environ(), "RCLONE_PROGRESS=false")
+	cmd.Env = append(os.Environ(), "RCLONE_PROGRESS=false", "RCLONE_STATS=0")
 	b, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("rclone %s: %v", strings.Join(args, " "), err)

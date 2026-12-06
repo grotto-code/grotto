@@ -72,7 +72,7 @@ func filesIn(remote, dir string) (map[string]bool, error) {
 
 // diverged lists branches whose copy on Drive has commits this PC lacks; gcrypt would overwrite them silently
 func diverged(branches []string) ([]string, error) {
-	if err := gitLoud("fetch", "origin"); err != nil {
+	if err := gitLoud("fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+"+grottoRefs+"*:"+remoteGrotto+"*"); err != nil {
 		return nil, err
 	}
 	if branches == nil {
@@ -92,10 +92,41 @@ func diverged(branches []string) ([]string, error) {
 	return bad, nil
 }
 
+const grottoRefs, remoteGrotto = "refs/grotto/", "refs/remotes/origin-grotto/"
+
+// upToDate reports whether Drive already has every given branch (nil = all) and every refs/grotto ref, as of the last fetch
+func upToDate(branches []string) bool {
+	if branches == nil {
+		heads, _ := git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+		branches = strings.Fields(heads)
+	}
+	same := func(local, remote string) bool {
+		l, _ := git("rev-parse", "-q", "--verify", local)
+		r, _ := git("rev-parse", "-q", "--verify", remote)
+		return l != "" && l == r
+	}
+	for _, b := range branches {
+		if !same("refs/heads/"+b, "refs/remotes/origin/"+b) {
+			return false
+		}
+	}
+	refs, _ := git("for-each-ref", "--format=%(refname)", grottoRefs)
+	for _, ref := range strings.Fields(refs) {
+		if !same(ref, remoteGrotto+strings.TrimPrefix(ref, grottoRefs)) {
+			return false
+		}
+	}
+	return true
+}
+
 // push checks for commits on Drive first, then offers rebase, force or abort
 func push(args []string, in io.Reader, out io.Writer) error {
 	args, flag := takeFlags(args, map[string]string{"--rebase": "p", "--force": "f"})
 	warnNested(out)
+	r := bufio.NewReader(in)
+	if err := ensureRemote(r, out); err != nil {
+		return err
+	}
 	var branches []string
 	if len(args) > 0 {
 		branches = args
@@ -108,9 +139,12 @@ func push(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	if len(bad) == 0 {
+		if upToDate(branches) {
+			fmt.Fprintln(out, "Everything up to date, nothing to push.")
+			return nil
+		}
 		return pushAll(branches)
 	}
-	r := bufio.NewReader(in)
 	q := fmt.Sprintf("Drive has commits on %s that this PC does not. [p]ull --rebase then push, [f]orce (drops them from Drive) or [a]bort? ", strings.Join(bad, ", "))
 	switch choose(r, out, flag, q, "pfa") {
 	case "p":

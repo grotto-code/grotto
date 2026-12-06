@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"os"
 	"os/exec"
@@ -81,5 +82,40 @@ func TestNestedRepos(t *testing.T) {
 	warnNested(&out)
 	if !strings.Contains(out.String(), "warning: inner has its own .git") {
 		t.Fatalf("no warning, got %q", out.String())
+	}
+}
+
+// A push to a repo missing on Drive asks first: y keeps origin, n redirects it, an empty answer fails
+func TestEnsureRemote(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "rclone"), []byte(fakeDriveRclone), 0o755)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_RCLONE_ROOT", root)
+	t.Setenv("GROTTO_REMOTE", "gdrive")
+	os.MkdirAll(filepath.Join(root, "gdrive/Grotto/git/old"), 0o755)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	exec.Command("git", "init", "-q").Run()
+	exec.Command("git", "remote", "add", "origin", "gcrypt::rclone://gdrive:Grotto/git/new").Run()
+	ask := func(input string) (string, error) {
+		err := ensureRemote(bufio.NewReader(strings.NewReader(input)), &bytes.Buffer{})
+		url, _ := git("remote", "get-url", "origin")
+		return url, err
+	}
+	if url, err := ask("y\n"); err != nil || !strings.HasSuffix(url, "/new") {
+		t.Fatalf("y: %v %s", err, url)
+	}
+	if _, err := ask("n\n\n"); err == nil || !strings.Contains(err.Error(), "failed to push") {
+		t.Fatalf("empty answer: %v", err)
+	}
+	if _, err := ask("n\nmissing\n"); err == nil || !strings.Contains(err.Error(), "failed to push") {
+		t.Fatalf("unknown repo: %v", err)
+	}
+	if url, err := ask("n\nold\n"); err != nil || url != "gcrypt::rclone://gdrive:Grotto/git/old" {
+		t.Fatalf("redirect: %v %s", err, url)
+	}
+	// origin now exists on Drive, so no question is asked
+	if url, err := ask(""); err != nil || !strings.HasSuffix(url, "/old") {
+		t.Fatalf("existing: %v %s", err, url)
 	}
 }

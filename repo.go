@@ -123,3 +123,73 @@ func deleteAllowed(name string, r *bufio.Reader, out io.Writer) error {
 	}
 	return nil
 }
+
+// driveRepo splits a gcrypt::rclone://<remote>:<dir>/<name> origin; ok is false for any other kind of origin
+func driveRepo() (parent, name string, ok bool) {
+	url, err := git("remote", "get-url", "origin")
+	if err != nil || !strings.HasPrefix(url, "gcrypt::rclone://") {
+		return "", "", false
+	}
+	target := strings.TrimSuffix(strings.TrimPrefix(url, "gcrypt::rclone://"), "/")
+	i := strings.LastIndex(target, "/")
+	if i < 0 {
+		return "", "", false
+	}
+	return target[:i], target[i+1:], true
+}
+
+// ensureRemote asks before a push creates a new repo on Drive; n points origin at an existing repo instead
+func ensureRemote(r *bufio.Reader, out io.Writer) error {
+	parent, name, ok := driveRepo()
+	if !ok {
+		return nil
+	}
+	dirs, err := rcloneDirs(parent)
+	if err == nil && dirs[name] {
+		return nil
+	}
+	fmt.Fprintf(out, "%s/%s does not exist on Drive. Create it? [y/N] ", parent, name)
+	line, _ := r.ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
+		return nil
+	}
+	fmt.Fprint(out, "Existing repo to push to instead (name in "+base()+" or full gcrypt URL): ")
+	line, _ = r.ReadString('\n')
+	other := strings.TrimSpace(line)
+	if other == "" {
+		return errors.New("failed to push: no repo given")
+	}
+	if !strings.Contains(other, "://") {
+		if repos, err := rcloneDirs(base()); err != nil || !repos[other] {
+			return fmt.Errorf("failed to push: no repo %s in %s", other, base())
+		}
+	}
+	if _, err := git("remote", "set-url", "origin", repoURL(other)); err != nil {
+		return fmt.Errorf("failed to push: %v", err)
+	}
+	fmt.Fprintln(out, "origin now", repoURL(other))
+	return nil
+}
+
+// repoStatus prints one line: origin, whether it exists on Drive, branch, and unpushed commits since the last fetch
+func repoStatus(out io.Writer) error {
+	url, err := git("remote", "get-url", "origin")
+	if err != nil {
+		return errors.New("no origin; run grotto encrypt first")
+	}
+	drive := "not a Drive repo"
+	if parent, name, ok := driveRepo(); ok {
+		drive = "missing on Drive (grotto push asks to create it)"
+		if dirs, err := rcloneDirs(parent); err == nil && dirs[name] {
+			drive = "on Drive"
+		}
+	}
+	branch, _ := git("rev-parse", "--abbrev-ref", "HEAD")
+	ahead := "never pushed"
+	if n, err := git("rev-list", "--count", "origin/"+branch+".."+branch); err == nil {
+		ahead = n + " unpushed"
+	}
+	prs, _ := git("for-each-ref", "--format=x", prRefs)
+	fmt.Fprintf(out, "%s | %s | %s, %s | %d PRs\n", url, drive, branch, ahead, len(strings.Fields(prs)))
+	return nil
+}

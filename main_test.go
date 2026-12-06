@@ -136,3 +136,22 @@ func TestRepoURL(t *testing.T) {
 		t.Errorf("GROTTO_REMOTE ignored: %q", got)
 	}
 }
+
+// rclone stats become one redrawn bar ending in a newline; gcrypt's rclone warnings are dropped
+func TestShowProgress(t *testing.T) {
+	in := "gcrypt: WARNING: rclone support is experimental.\n" +
+		"gcrypt: Setting up new repository\n" +
+		"<5>NOTICE:     1.027 MiB / 2.861 MiB, 36%, 1.027 MiB/s, ETA 1s\r" +
+		"<5>NOTICE:     2.861 MiB / 2.861 MiB, 100%, 1.014 MiB/s, ETA 0s\r" +
+		"gcrypt: Encrypting to: -r ABC\n"
+	var out bytes.Buffer
+	showProgress(strings.NewReader(in), &out)
+	got := out.String()
+	if strings.Contains(got, "experimental") {
+		t.Fatalf("warning kept: %q", got)
+	}
+	want := "gcrypt: Setting up new repository\n\r\x1b[2K  [########----------------]  36%  1.027 MiB / 2.861 MiB  1.027 MiB/s  ETA 1s\r\x1b[2K  [########################] 100%  2.861 MiB / 2.861 MiB  1.014 MiB/s  ETA 0s\ngcrypt: Encrypting to: -r ABC\n"
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}

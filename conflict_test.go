@@ -72,4 +72,17 @@ func TestPushStopsOnDivergedDrive(t *testing.T) {
 	if !strings.HasPrefix(log, "add from-a.txt\nadd from-b.txt") {
 		t.Fatalf("origin log:\n%s", log)
 	}
+	out.Reset()
+	if err := push(nil, strings.NewReader(""), &out); err != nil || !strings.Contains(out.String(), "Everything up to date") {
+		t.Fatalf("up to date expected, got %v\n%s", err, out.String())
+	}
+	// a new PR ref alone is something to push
+	sh(a, "update-ref", "refs/grotto/prs/9", "HEAD")
+	out.Reset()
+	if err := push(nil, strings.NewReader(""), &out); err != nil || strings.Contains(out.String(), "Everything up to date") {
+		t.Fatalf("PR ref push expected, got %v\n%s", err, out.String())
+	}
+	if sh(bare, "rev-parse", "refs/grotto/prs/9") == "" {
+		t.Fatal("PR ref missing on origin")
+	}
 }
