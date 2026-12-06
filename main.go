@@ -277,6 +277,8 @@ func clone(args []string) error {
 
 // pushAll pushes the given branches (nil = all) and every refs/grotto ref.
 func pushAll(branches []string) error {
+	// a Drive push takes minutes, and quitting midway can leave packs without the manifest that lists them
+	fmt.Fprintln(os.Stderr, "[PLEASE DO NOT EXIT THIS PROCESS UNTIL THE TERMINAL SELF-EXITS]")
 	args := append([]string{"push", "origin"}, branches...)
 	if branches == nil {
 		args = append(args, "--all")
