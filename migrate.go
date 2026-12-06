@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,11 +37,20 @@ func migrate(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 
-	match := filepath.Join(os.TempDir(), "grotto-migrate-match.txt")
-	defer os.Remove(match)
+	tmp, err := os.MkdirTemp("", "grotto-migrate-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	match := filepath.Join(tmp, "match.txt")
 	// check exits non-zero when some files differ; those are simply not in the match list
-	rcloneLoud(append([]string{"check", src, dst, "--one-way", "--download", "--match", match}, filters...)...)
-	matched, _ := os.ReadFile(match)
+	if err := rcloneLoud(append([]string{"check", src, dst, "--one-way", "--download", "--match", match}, filters...)...); err != nil && !exitedWith(err, 1) {
+		return fmt.Errorf("verifying the copy failed, nothing was trashed: %w", err)
+	}
+	matched, err := os.ReadFile(match)
+	if err != nil {
+		return fmt.Errorf("no verified list from rclone check, nothing was trashed: %w", err)
+	}
 	verified := trashable(strings.Split(string(matched), "\n"), dupes)
 
 	for _, d := range sortedKeys(dupes) {
@@ -61,8 +71,7 @@ func migrate(args []string, in io.Reader, out io.Writer) error {
 	} else {
 		fmt.Fprintln(out, "y")
 	}
-	list := filepath.Join(os.TempDir(), "grotto-migrate-trash.txt")
-	defer os.Remove(list)
+	list := filepath.Join(tmp, "trash.txt")
 	if err := os.WriteFile(list, []byte(strings.Join(verified, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -108,7 +117,13 @@ func rcloneLoud(args ...string) error {
 	cmd := exec.Command("rclone", args...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("rclone %s: %v", args[0], err)
+		return fmt.Errorf("rclone %s: %w", args[0], err)
 	}
 	return nil
+}
+
+// exitedWith reports whether a command failed with exactly this exit code
+func exitedWith(err error, code int) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == code
 }

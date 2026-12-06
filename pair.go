@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
@@ -12,7 +13,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -62,6 +65,25 @@ func pair(out io.Writer) error {
 	}
 	qrPrint(out, grid)
 	fmt.Fprintln(out, "scan this in Grotto on your phone (git -> Scan QR)")
+	fmt.Fprintln(out, "press Enter once scanned; the pairing is then deleted from Drive, or after 5 minutes")
+	done := make(chan struct{})
+	go func() {
+		bufio.NewReader(os.Stdin).ReadString('\n')
+		close(done)
+	}()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	select {
+	case <-done:
+	case <-stop:
+	case <-time.After(5 * time.Minute):
+	}
+	if err := exec.Command("rclone", "deletefile", remote+":Grotto/.pair", "--drive-use-trash=false").Run(); err != nil {
+		fmt.Fprintln(out, "pairing was already gone from Drive")
+	} else {
+		fmt.Fprintln(out, "pairing deleted from Drive")
+	}
 	return nil
 }
 

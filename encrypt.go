@@ -111,6 +111,16 @@ func canEncrypt(colons string) bool {
 	return false
 }
 
+// ownSigner makes a new clone accept only manifests signed by the user's own RSA key, instead of any key in the keyring
+func ownSigner() []string {
+	email, _ := git("config", "user.email")
+	if fpr := rsaSecretKey(email); fpr != "" {
+		return []string{"-c", "remote.origin.gcrypt-participants=" + fpr}
+	}
+	fmt.Fprintln(os.Stderr, "grotto: no RSA key for your git email, accepting any signer in your keyring")
+	return nil
+}
+
 // rsaSecretKey picks the first RSA (algorithm 1) secret key for email - ECC is risky given the recent developments.
 func rsaSecretKey(email string) string {
 	b, err := exec.Command("gpg", "--list-secret-keys", "--with-colons", email).Output()

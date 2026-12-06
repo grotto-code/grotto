@@ -286,7 +286,7 @@ func clone(args []string) error {
 	}
 	// LFS files arrive through the grotto agent, which is only configured after the clone
 	os.Setenv("GIT_LFS_SKIP_SMUDGE", "1")
-	err := gitLoud("clone", repoURL(repo), dir)
+	err := gitLoud(append(ownSigner(), "clone", repoURL(repo), dir)...)
 	os.Unsetenv("GIT_LFS_SKIP_SMUDGE")
 	if err != nil {
 		return err

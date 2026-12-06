@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -29,7 +32,7 @@ type lfsErr struct {
 
 func lfsObject(repo, oid string) (string, error) {
 	r := os.Getenv("GROTTO_LFS_REMOTE")
-	if len(oid) < 5 || strings.ContainsAny(oid, "/.:") {
+	if !oidPattern.MatchString(oid) {
 		return "", fmt.Errorf("bad oid %q", oid)
 	}
 	return fmt.Sprintf("%s:%s/%s/%s/%s", r, repo, oid[:2], oid[2:4], oid), nil
@@ -118,8 +121,33 @@ func lfsTransfer(repo, gitDir string, m lfsMsg) (string, error) {
 		return "", err
 	}
 	dst := filepath.Join(tmp, "grotto-"+m.Oid)
-	_, err = rclone("copyto", obj, dst)
-	return dst, err
+	if _, err = rclone("copyto", obj, dst); err != nil {
+		return "", err
+	}
+	// crypt does not tie a file to its name, so a swapped object must fail here
+	if err := checkOid(dst, m.Oid); err != nil {
+		os.Remove(dst)
+		return "", err
+	}
+	return dst, nil
+}
+
+var oidPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func checkOid(file, oid string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != oid {
+		return fmt.Errorf("LFS object %s came back with hash %s, refusing it", oid, got)
+	}
+	return nil
 }
 
 // originRepo is the repo name at the end of the origin URL, which names its LFS folder.

@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 )
 
 // local chain of the exported activity; outside refs/grotto/ so grotto push never sends it to Drive
@@ -16,6 +18,7 @@ const mirrorRef = "refs/grotto-mirror/activity"
 // mirror pushes branches and tags to a plain git remote (GitHub, Codeberg), plus the PRs and activity
 // as Markdown on the orphan branch grotto-activity, since those hosts never show refs/grotto/*
 func mirror(remote string, out io.Writer) error {
+	fmt.Fprintln(out, "note: mirrored commits keep their author names and emails")
 	tree, err := activityTree()
 	if err != nil {
 		return err
@@ -47,8 +50,16 @@ func mirrorFrom(repo, remote string, out io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	go func() {
+		<-stop
+		os.RemoveAll(tmp)
+		os.Exit(130)
+	}()
 	dir := tmp + "/repo.git"
-	if err := gitLoud("clone", "--bare", "-q", repoURL(repo), dir); err != nil {
+	if err := gitLoud(append(ownSigner(), "clone", "--bare", "-q", repoURL(repo), dir)...); err != nil {
 		return err
 	}
 	// a clone only brings branches and tags; the PR chains are needed for the activity pages

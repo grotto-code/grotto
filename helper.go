@@ -171,12 +171,14 @@ func (r *gcryptRepo) connect() error {
 		case strings.HasPrefix(l, "extn "):
 			r.extns = append(r.extns, l)
 		case strings.HasPrefix(l, "repo "):
-			r.repoID = strings.Fields(l)[1]
+			if f := strings.Fields(l); len(f) > 1 {
+				r.repoID = f[1]
+			}
 		}
 	}
 	key := "remote." + r.name + ".gcrypt-id"
 	if old, _ := git("config", "--get", key); old != "" && old != r.repoID {
-		fmt.Fprintf(os.Stderr, "grotto: WARNING: remote ID changed from %s to %s\n", old, r.repoID)
+		return fmt.Errorf("remote ID changed from %s to %s, someone replaced the repo; run git config --unset %s if you did that yourself", old, r.repoID, key)
 	}
 	git("config", key, r.repoID)
 	return nil
