@@ -161,4 +161,3 @@ func gitIn(stdin string, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(string(b)), nil
 }
-

@@ -124,13 +124,17 @@ func deleteAllowed(name string, r *bufio.Reader, out io.Writer) error {
 	return nil
 }
 
-// driveRepo splits a gcrypt::rclone://<remote>:<dir>/<name> origin; ok is false for any other kind of origin
+// driveRepo splits a grotto::<remote>:<dir>/<name> (or older gcrypt::rclone://) origin; ok is false for any other kind of origin
 func driveRepo() (parent, name string, ok bool) {
 	url, err := git("remote", "get-url", "origin")
-	if err != nil || !strings.HasPrefix(url, "gcrypt::rclone://") {
+	target, ok := strings.CutPrefix(url, "grotto::")
+	if !ok {
+		target, ok = strings.CutPrefix(url, "gcrypt::rclone://")
+	}
+	if err != nil || !ok || strings.HasPrefix(target, "/") {
 		return "", "", false
 	}
-	target := strings.TrimSuffix(strings.TrimPrefix(url, "gcrypt::rclone://"), "/")
+	target = strings.TrimSuffix(target, "/")
 	i := strings.LastIndex(target, "/")
 	if i < 0 {
 		return "", "", false
@@ -144,6 +148,10 @@ func ensureRemote(r *bufio.Reader, out io.Writer) error {
 	if !ok {
 		return nil
 	}
+	// the helper remembers the folder id once it has found the repo, so later pushes skip this Drive lookup
+	if id, _ := git("config", "--get", "remote.origin.grotto-folder-id"); id != "" {
+		return nil
+	}
 	dirs, err := rcloneDirs(parent)
 	if err == nil && dirs[name] {
 		return nil
@@ -153,7 +161,7 @@ func ensureRemote(r *bufio.Reader, out io.Writer) error {
 	if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
 		return nil
 	}
-	fmt.Fprint(out, "Existing repo to push to instead (name in "+base()+" or full gcrypt URL): ")
+	fmt.Fprint(out, "Existing repo to push to instead (name in "+base()+" or full URL): ")
 	line, _ = r.ReadString('\n')
 	other := strings.TrimSpace(line)
 	if other == "" {

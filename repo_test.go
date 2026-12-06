@@ -111,7 +111,7 @@ func TestEnsureRemote(t *testing.T) {
 	if _, err := ask("n\nmissing\n"); err == nil || !strings.Contains(err.Error(), "failed to push") {
 		t.Fatalf("unknown repo: %v", err)
 	}
-	if url, err := ask("n\nold\n"); err != nil || url != "gcrypt::rclone://gdrive:Grotto/git/old" {
+	if url, err := ask("n\nold\n"); err != nil || url != "grotto::gdrive:Grotto/git/old" {
 		t.Fatalf("redirect: %v %s", err, url)
 	}
 	// origin now exists on Drive, so no question is asked

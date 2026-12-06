@@ -123,6 +123,7 @@ func upToDate(branches []string) bool {
 func push(args []string, in io.Reader, out io.Writer) error {
 	args, flag := takeFlags(args, map[string]string{"--rebase": "p", "--force": "f"})
 	warnDontExit()
+	useHelper(out)
 	warnNested(out)
 	r := bufio.NewReader(in)
 	if err := ensureRemote(r, out); err != nil {

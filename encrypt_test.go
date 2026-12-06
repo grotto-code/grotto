@@ -39,7 +39,7 @@ func TestEncryptSetsUpRepo(t *testing.T) {
 		out, _ := exec.Command("git", "config", "--get", k).Output()
 		return strings.TrimSpace(string(out))
 	}
-	if !strings.HasSuffix(get("remote.origin.url"), ":Grotto/git/notes") || !strings.HasPrefix(get("remote.origin.url"), "gcrypt::rclone://") {
+	if !strings.HasSuffix(get("remote.origin.url"), ":Grotto/git/notes") || !strings.HasPrefix(get("remote.origin.url"), "grotto::") {
 		t.Fatalf("origin %q", get("remote.origin.url"))
 	}
 	fpr := get("remote.origin.gcrypt-participants")

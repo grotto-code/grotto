@@ -59,6 +59,14 @@ func main() {
 			}
 		}
 	}
+	// git runs this binary as git-remote-grotto (a symlink) for grotto:: remotes
+	if path.Base(os.Args[0]) == "git-remote-grotto" {
+		if err := remoteHelper(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "grotto:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "grotto:", err)
 		os.Exit(1)
@@ -229,7 +237,19 @@ func repoURL(repo string) string {
 	if strings.Contains(repo, "::") || strings.Contains(repo, "://") {
 		return repo
 	}
-	return "gcrypt::rclone://" + base() + "/" + repo
+	return "grotto::" + base() + "/" + repo
+}
+
+// useHelper moves a gcrypt::rclone:// origin to grotto::, the same repo through the native helper
+func useHelper(out io.Writer) {
+	url, err := git("remote", "get-url", "origin")
+	if err != nil || !strings.HasPrefix(url, "gcrypt::rclone://") {
+		return
+	}
+	next := "grotto::" + strings.TrimPrefix(url, "gcrypt::rclone://")
+	if _, err := git("remote", "set-url", "origin", next); err == nil {
+		fmt.Fprintln(out, "origin now", next)
+	}
 }
 
 func repoList(out io.Writer) error {

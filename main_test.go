@@ -123,7 +123,7 @@ func TestTwoClones(t *testing.T) {
 func TestRepoURL(t *testing.T) {
 	t.Setenv("GROTTO_REMOTE", "")
 	for in, out := range map[string]string{
-		"notes":                  "gcrypt::rclone://gdrive:Grotto/git/notes",
+		"notes":                  "grotto::gdrive:Grotto/git/notes",
 		"gcrypt::rclone://x:y/z": "gcrypt::rclone://x:y/z",
 		"file:///tmp/a.git":      "file:///tmp/a.git",
 	} {
@@ -132,7 +132,7 @@ func TestRepoURL(t *testing.T) {
 		}
 	}
 	t.Setenv("GROTTO_REMOTE", "drive2")
-	if got := repoURL("n"); got != "gcrypt::rclone://drive2:Grotto/git/n" {
+	if got := repoURL("n"); got != "grotto::drive2:Grotto/git/n" {
 		t.Errorf("GROTTO_REMOTE ignored: %q", got)
 	}
 }
