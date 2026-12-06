@@ -279,19 +279,18 @@ func clone(args []string) error {
 func pushAll(branches []string) error {
 	// a Drive push takes minutes, and quitting midway can leave packs without the manifest that lists them
 	fmt.Fprintln(os.Stderr, "[PLEASE DO NOT EXIT THIS PROCESS UNTIL THE TERMINAL SELF-EXITS]")
+	// one push for branches and PR refs: each gcrypt push pays a full manifest fetch and upload round
 	args := append([]string{"push", "origin"}, branches...)
 	if branches == nil {
-		args = append(args, "--all")
+		args = append(args, "refs/heads/*:refs/heads/*")
 	}
-	if len(args) > 2 {
-		if err := gitProgress(args...); err != nil {
-			return err
-		}
+	if refs, _ := git("for-each-ref", "refs/grotto/"); refs != "" {
+		args = append(args, "refs/grotto/*:refs/grotto/*") // an unmatched glob refspec makes git fail
 	}
-	if refs, _ := git("for-each-ref", "refs/grotto/"); refs == "" {
-		return nil // nothing to push; an unmatched glob refspec makes git fail
+	if len(args) == 2 {
+		return nil
 	}
-	return gitProgress("push", "origin", "refs/grotto/*:refs/grotto/*")
+	return gitProgress(args...)
 }
 
 // ---- events ----
