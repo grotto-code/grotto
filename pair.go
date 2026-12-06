@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type pairPayload struct {
@@ -22,6 +23,7 @@ type pairPayload struct {
 }
 
 func pair(out io.Writer) error {
+	fmt.Fprintln(out, "Working, reading the crypt secrets and GPG key")
 	pass, salt, err := readCryptSecrets()
 	if err != nil {
 		return err
@@ -50,7 +52,7 @@ func pair(out io.Writer) error {
 	cmd.Stdin = bytes.NewReader(blob)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := working(out, "Working, uploading the pairing to Drive", cmd.Run); err != nil {
 		return fmt.Errorf("rclone rcat %s:Grotto/.pair: %v: %s", remote, err, strings.TrimSpace(stderr.String()))
 	}
 	url := "grotto:" + base64.RawURLEncoding.EncodeToString(key)
@@ -146,4 +148,22 @@ func encryptPairPayload(key, plain []byte) ([]byte, error) {
 		return nil, err
 	}
 	return gcm.Seal(nonce, nonce, plain, nil), nil
+}
+
+// working shows msg with a spinner and elapsed seconds while fn runs, then prints how long it took
+func working(out io.Writer, msg string, fn func() error) error {
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- fn() }()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for i := 0; ; i++ {
+		select {
+		case err := <-done:
+			fmt.Fprintf(out, "\r\033[2K%s, done in %.1fs\n", msg, time.Since(start).Seconds())
+			return err
+		case <-tick.C:
+			fmt.Fprintf(out, "\r\033[2K%c %s (%ds)", `|/-\`[i%4], msg, int(time.Since(start).Seconds()))
+		}
+	}
 }

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseCryptSection(t *testing.T) {
@@ -57,5 +60,14 @@ func TestQREncode(t *testing.T) {
 	// Top-left finder center (3,3) and dark module (n-8, 8)
 	if !grid[3][3] || !grid[len(grid)-8][8] {
 		t.Fatal("finder or dark module missing")
+	}
+}
+
+func TestWorkingSpinsThenReportsDone(t *testing.T) {
+	var out bytes.Buffer
+	want := errors.New("boom")
+	err := working(&out, "Working, uploading", func() error { time.Sleep(400 * time.Millisecond); return want })
+	if err != want || !strings.Contains(out.String(), "| Working, uploading (0s)") || !strings.Contains(out.String(), "Working, uploading, done in") {
+		t.Fatalf("%v\n%q", err, out.String())
 	}
 }
