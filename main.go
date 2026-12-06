@@ -1,0 +1,643 @@
+// grotto is a gh-like CLI for Grotto: PRs and activity stored as git refs inside
+// encrypted (git-remote-gcrypt) repos on Google Drive. No server.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const prRefs = "refs/grotto/prs/"
+
+const usage = `usage:
+  grotto repo list
+  grotto repo create <name>
+  grotto repo delete <name>
+  grotto encrypt [name]
+  grotto clone <repo> [dir]
+  grotto push [branch...] [--rebase|--force]
+  grotto lfs init
+  grotto auth setup|unlock|lock|logout|status
+  grotto pair
+  grotto put <file or folder> [name] [--rename|--overwrite|--skip]
+  grotto ls [folder] | grotto ls --google
+  grotto get <name> [dir]
+  grotto status
+  grotto commit
+  grotto migrate <mounted vault dir> [--yes]
+  grotto pr create --base <b> --head <h> --title <t> [--body <b>]
+  grotto pr list [--state open|merged|closed|all]
+  grotto pr view <id>
+  grotto pr comment <id> -m <msg>
+  grotto pr merge <id>
+  grotto pr close <id>
+  grotto log [-n N]
+  grotto sync
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "grotto:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	switch cmd, rest := args[0], args[1:]; {
+	case cmd == "repo" && len(rest) > 0 && rest[0] == "list":
+		return repoList(out)
+	case cmd == "repo" && len(rest) == 2 && rest[0] == "delete":
+		return repoDelete(rest[1], os.Stdin, out)
+	case cmd == "repo" && len(rest) == 2 && rest[0] == "create":
+		return repoCreate(rest[1])
+	case cmd == "encrypt" && len(rest) <= 1:
+		return encrypt(rest, out)
+	case cmd == "clone" && (len(rest) == 1 || len(rest) == 2):
+		return clone(rest)
+	case cmd == "push":
+		return push(rest, os.Stdin, out)
+	case cmd == "lfs" && len(rest) == 1 && rest[0] == "init":
+		return lfsInit(".")
+	case cmd == "put":
+		return put(rest, os.Stdin, out)
+	case cmd == "ls":
+		return ls(rest, out)
+	case cmd == "get":
+		return get(rest, out)
+	case cmd == "status":
+		return status(out)
+	case cmd == "commit":
+		return commit(out)
+	case cmd == "auth":
+		return auth(rest, os.Stdin, out)
+	case cmd == "pair" && len(rest) == 0:
+		return pair(out)
+	case cmd == "migrate":
+		return migrate(rest, os.Stdin, out)
+	case cmd == "lfs-agent":
+		return lfsAgent(os.Stdin, out)
+	case cmd == "pr" && len(rest) > 0:
+		return pr(rest[0], rest[1:], out)
+	case cmd == "log":
+		return activity(rest, out)
+	case cmd == "sync":
+		return syncRefs(out)
+	}
+	return errors.New(usage)
+}
+
+// git runs git and returns trimmed stdout; stderr goes into the error.
+func git(args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// gitLoud runs git with its output passed through (push, fetch, merge, clone).
+func gitLoud(args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// gitProgress is gitLoud with rclone progress on, so gcrypt uploads show bytes, percent and ETA.
+func gitProgress(args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	cmd.Env = append(os.Environ(), "RCLONE_PROGRESS=true", "RCLONE_STATS_ONE_LINE=true")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// ---- repos ----
+
+func base() string {
+	r := os.Getenv("GROTTO_REMOTE")
+	if r == "" {
+		r = "gdrive"
+	}
+	return r + ":Grotto/git"
+}
+
+// repoURL mirrors tools/git-triclone: full URLs pass through.
+func repoURL(repo string) string {
+	if strings.Contains(repo, "::") || strings.Contains(repo, "://") {
+		return repo
+	}
+	return "gcrypt::rclone://" + base() + "/" + repo
+}
+
+func repoList(out io.Writer) error {
+	cmd := exec.Command("rclone", "lsf", "--dirs-only", base())
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("rclone lsf: %v", err)
+	}
+	for _, l := range strings.Fields(string(b)) {
+		fmt.Fprintln(out, strings.TrimSuffix(l, "/"))
+	}
+	return nil
+}
+
+func repoCreate(name string) error {
+	if _, err := git("remote", "add", "origin", repoURL(name)); err != nil {
+		return err
+	}
+	return pushAll(nil)
+}
+
+func clone(args []string) error {
+	repo := args[0]
+	dir := path.Base(strings.TrimSuffix(strings.TrimRight(repo, "/"), ".git"))
+	if len(args) == 2 {
+		dir = args[1]
+	}
+	// LFS files arrive through the grotto agent, which is only configured after the clone
+	os.Setenv("GIT_LFS_SKIP_SMUDGE", "1")
+	err := gitLoud("clone", repoURL(repo), dir)
+	os.Unsetenv("GIT_LFS_SKIP_SMUDGE")
+	if err != nil {
+		return err
+	}
+	if err := gitLoud("-C", dir, "fetch", "origin", "refs/grotto/*:refs/grotto/*"); err != nil {
+		return err
+	}
+	if attrs, _ := os.ReadFile(path.Join(dir, ".gitattributes")); strings.Contains(string(attrs), "filter=lfs") {
+		if err := lfsInit(dir); err != nil {
+			return err
+		}
+		return gitLoud("-C", dir, "lfs", "pull")
+	}
+	return nil
+}
+
+// pushAll pushes the given branches (nil = all) and every refs/grotto ref.
+func pushAll(branches []string) error {
+	args := append([]string{"push", "origin"}, branches...)
+	if branches == nil {
+		args = append(args, "--all")
+	}
+	if len(args) > 2 {
+		if err := gitProgress(args...); err != nil {
+			return err
+		}
+	}
+	if refs, _ := git("for-each-ref", "refs/grotto/"); refs == "" {
+		return nil // nothing to push; an unmatched glob refspec makes git fail
+	}
+	return gitProgress("push", "origin", "refs/grotto/*:refs/grotto/*")
+}
+
+// ---- events ----
+
+type Event struct {
+	Type   string `json:"type"` // create, comment, merge, close
+	Author string `json:"author"`
+	Time   string `json:"time"`
+	Title  string `json:"title,omitempty"`
+	Body   string `json:"body,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Head   string `json:"head,omitempty"`
+	Commit string `json:"commit,omitempty"` // merge commit
+}
+
+type PR struct {
+	ID                       int
+	State, Title, Body       string
+	Base, Head, Author, Time string
+	Events                   []Event
+}
+
+// author is "Name <email>" from git config or GIT_AUTHOR_* env.
+func author() string {
+	id, _ := git("var", "GIT_AUTHOR_IDENT")
+	if i := strings.LastIndex(id, ">"); i >= 0 {
+		id = id[:i+1]
+	}
+	return id
+}
+
+func emptyTree() (string, error) {
+	return git("hash-object", "-w", "-t", "tree", "/dev/null")
+}
+
+func prRef(id int) string { return prRefs + strconv.Itoa(id) }
+
+// appendEvent adds one empty-tree commit carrying ev as JSON to the PR chain.
+func appendEvent(id int, ev Event) error {
+	ev.Author, ev.Time = author(), time.Now().UTC().Format(time.RFC3339)
+	msg, _ := json.Marshal(ev)
+	tree, err := emptyTree()
+	if err != nil {
+		return err
+	}
+	old, _ := git("rev-parse", "-q", "--verify", prRef(id))
+	args := []string{"commit-tree", tree, "-m", string(msg)}
+	if old != "" {
+		args = append(args, "-p", old)
+	} else if ev.Type != "create" {
+		return fmt.Errorf("no PR #%d", id)
+	}
+	sha, err := git(args...)
+	if err != nil {
+		return err
+	}
+	// old value guards against a concurrent writer (empty old = must not exist)
+	_, err = git("update-ref", prRef(id), sha, old)
+	return err
+}
+
+func events(ref string) ([]Event, error) {
+	out, err := git("log", "-z", "--reverse", "--format=%B", ref)
+	if err != nil {
+		return nil, err
+	}
+	var evs []Event
+	for _, m := range strings.Split(out, "\x00") {
+		if m = strings.TrimSpace(m); m == "" {
+			continue
+		}
+		var ev Event
+		if err := json.Unmarshal([]byte(m), &ev); err != nil {
+			return nil, fmt.Errorf("%s: bad event %q: %v", ref, m, err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs, nil
+}
+
+func loadPR(id int) (*PR, error) {
+	evs, err := events(prRef(id))
+	if err != nil {
+		return nil, fmt.Errorf("no PR #%d", id)
+	}
+	p := &PR{ID: id, State: "open", Events: evs}
+	for _, ev := range evs {
+		switch ev.Type {
+		case "create":
+			p.Title, p.Body, p.Base, p.Head, p.Author, p.Time = ev.Title, ev.Body, ev.Base, ev.Head, ev.Author, ev.Time
+		case "merge":
+			p.State = "merged"
+		case "close":
+			p.State = "closed"
+		}
+	}
+	return p, nil
+}
+
+func prIDs(prefix string) ([]int, error) {
+	out, err := git("for-each-ref", "--format=%(refname)", prefix)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, r := range strings.Fields(out) {
+		if n, err := strconv.Atoi(strings.TrimPrefix(r, prefix)); err == nil {
+			ids = append(ids, n)
+		}
+	}
+	sort.Ints(ids)
+	return ids, nil
+}
+
+// ---- pr ----
+
+// parse lets flags appear before or after positional args.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func idArg(pos []string) (int, error) {
+	if len(pos) != 1 {
+		return 0, errors.New("need exactly one PR id")
+	}
+	return strconv.Atoi(strings.TrimPrefix(pos[0], "#"))
+}
+
+func pr(sub string, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("pr "+sub, flag.ContinueOnError)
+	baseB := fs.String("base", "", "base branch")
+	head := fs.String("head", "", "head branch")
+	title := fs.String("title", "", "title")
+	body := fs.String("body", "", "body")
+	state := fs.String("state", "open", "open|merged|closed|all")
+	msg := fs.String("m", "", "comment")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+
+	if sub == "list" {
+		return prList(*state, out)
+	}
+	if sub == "create" {
+		if *baseB == "" || *head == "" || *title == "" {
+			return errors.New("pr create needs --base, --head and --title")
+		}
+		for _, b := range []string{*baseB, *head} {
+			if _, err := git("rev-parse", "--verify", "-q", "refs/heads/"+b); err != nil {
+				return fmt.Errorf("no local branch %q", b)
+			}
+		}
+		ids, err := prIDs(prRefs)
+		if err != nil {
+			return err
+		}
+		id := 1
+		if len(ids) > 0 {
+			id = ids[len(ids)-1] + 1
+		}
+		if err := appendEvent(id, Event{Type: "create", Title: *title, Body: *body, Base: *baseB, Head: *head}); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "#%d\n", id)
+		return nil
+	}
+
+	id, err := idArg(pos)
+	if err != nil {
+		return err
+	}
+	p, err := loadPR(id)
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "view":
+		prView(p, out)
+		return nil
+	case "comment":
+		if *msg == "" {
+			return errors.New("pr comment needs -m")
+		}
+		return appendEvent(id, Event{Type: "comment", Body: *msg})
+	case "close":
+		if p.State != "open" {
+			return fmt.Errorf("PR #%d is %s", id, p.State)
+		}
+		return appendEvent(id, Event{Type: "close"})
+	case "merge":
+		if p.State != "open" {
+			return fmt.Errorf("PR #%d is %s", id, p.State)
+		}
+		return prMerge(p, out)
+	}
+	return errors.New(usage)
+}
+
+func prMerge(p *PR, out io.Writer) error {
+	prev, _ := git("symbolic-ref", "-q", "--short", "HEAD")
+	if err := gitLoud("checkout", "-q", p.Base); err != nil {
+		return err
+	}
+	if err := gitLoud("merge", "--no-ff", "-m", fmt.Sprintf("Merge PR #%d: %s", p.ID, p.Title), p.Head); err != nil {
+		return err // left on base mid-merge so the user can resolve; nothing recorded
+	}
+	sha, err := git("rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if err := appendEvent(p.ID, Event{Type: "merge", Commit: sha}); err != nil {
+		return err
+	}
+	if prev != "" && prev != p.Base {
+		if err := gitLoud("checkout", "-q", prev); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "merged #%d into %s (%s)\n", p.ID, p.Base, sha[:12])
+	return nil
+}
+
+func prList(state string, out io.Writer) error {
+	ids, err := prIDs(prRefs)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		p, err := loadPR(id)
+		if err != nil {
+			return err
+		}
+		if state == "all" || state == p.State {
+			fmt.Fprintf(out, "#%d\t%s\t%s\t%s <- %s\n", p.ID, p.State, p.Title, p.Base, p.Head)
+		}
+	}
+	return nil
+}
+
+func prView(p *PR, out io.Writer) {
+	fmt.Fprintf(out, "#%d %s [%s]\n%s wants to merge %s into %s\nopened %s\n", p.ID, p.Title, p.State, p.Author, p.Head, p.Base, p.Time)
+	if p.Body != "" {
+		fmt.Fprintf(out, "\n%s\n", p.Body)
+	}
+	for _, ev := range p.Events[1:] {
+		fmt.Fprintf(out, "\n-- %s %s %s\n", ev.Time, ev.Author, ev.Type)
+		if ev.Body != "" {
+			fmt.Fprintln(out, ev.Body)
+		}
+		if ev.Commit != "" {
+			fmt.Fprintln(out, "commit", ev.Commit)
+		}
+	}
+}
+
+// ---- log ----
+
+func activity(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("log", flag.ContinueOnError)
+	n := fs.Int("n", 30, "max entries")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	type line struct{ t, s string }
+	var lines []line
+	ids, err := prIDs(prRefs)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		p, err := loadPR(id)
+		if err != nil {
+			return err
+		}
+		for _, ev := range p.Events {
+			s := fmt.Sprintf("%s %s PR #%d", ev.Author, ev.Type, id)
+			if ev.Type == "create" {
+				s += ": " + ev.Title
+			}
+			lines = append(lines, line{ev.Time, s})
+		}
+	}
+	tips, err := git("for-each-ref", "--format=%(committerdate:iso-strict)\t%(refname:short) @ %(objectname:short) %(subject)", "refs/heads/")
+	if err != nil {
+		return err
+	}
+	for _, l := range strings.Split(tips, "\n") {
+		if t, s, ok := strings.Cut(l, "\t"); ok {
+			if tt, err := time.Parse(time.RFC3339, t); err == nil {
+				t = tt.UTC().Format(time.RFC3339) // same format as events so they sort together
+			}
+			lines = append(lines, line{t, "branch " + s})
+		}
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].t > lines[j].t })
+	for i, l := range lines {
+		if i == *n {
+			break
+		}
+		fmt.Fprintf(out, "%s  %s\n", l.t, l.s)
+	}
+	return nil
+}
+
+// ---- sync ----
+
+// syncRefs fetches branches and PR chains, merges PR chains, then pushes.
+// PR chains are append-only event logs: if both sides added events, local-only
+// events are replayed on top of the remote chain. If the chains share no root,
+// two clones picked the same id offline, so the local PR moves to a free id.
+func syncRefs(out io.Writer) error {
+	const tmp = "refs/grotto-fetch/prs/"
+	if err := gitLoud("fetch", "origin", "+refs/grotto/prs/*:"+tmp+"*"); err != nil {
+		return err
+	}
+	if err := gitLoud("fetch", "origin"); err != nil {
+		return err
+	}
+	remote, err := prIDs(tmp)
+	if err != nil {
+		return err
+	}
+	var renamed []int
+	for _, id := range remote {
+		r, _ := git("rev-parse", tmp+strconv.Itoa(id))
+		l, _ := git("rev-parse", "-q", "--verify", prRef(id))
+		switch {
+		case l == "" || isAncestor(l, r):
+			_, err = git("update-ref", prRef(id), r)
+		case isAncestor(r, l):
+			// local is ahead; push handles it
+		default:
+			if mb, _ := git("merge-base", l, r); mb == "" {
+				renamed = append(renamed, id)
+				continue
+			}
+			err = replay(id, r, l)
+		}
+		if err != nil {
+			return err
+		}
+		git("update-ref", "-d", tmp+strconv.Itoa(id))
+	}
+	for _, id := range renamed {
+		ids, _ := prIDs(prRefs)
+		top, _ := prIDs(tmp) // still-pending remote ids must stay free
+		next := max(ids[len(ids)-1], top[len(top)-1]) + 1
+		l, _ := git("rev-parse", prRef(id))
+		r, _ := git("rev-parse", tmp+strconv.Itoa(id))
+		if _, err := git("update-ref", prRef(next), l, ""); err != nil {
+			return err
+		}
+		if _, err := git("update-ref", prRef(id), r, l); err != nil {
+			return err
+		}
+		git("update-ref", "-d", tmp+strconv.Itoa(id))
+		fmt.Fprintf(out, "PR id clash: your #%d is now #%d\n", id, next)
+	}
+	push, err := syncBranches(out)
+	if err != nil {
+		return err
+	}
+	return pushAll(push)
+}
+
+// syncBranches fast-forwards local branches that are behind origin and
+// returns the ones safe to push. Diverged branches are reported and skipped.
+func syncBranches(out io.Writer) ([]string, error) {
+	cur, _ := git("symbolic-ref", "-q", "--short", "HEAD")
+	heads, err := git("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	push := []string{}
+	for _, b := range strings.Fields(heads) {
+		l, _ := git("rev-parse", "refs/heads/"+b)
+		r, _ := git("rev-parse", "-q", "--verify", "refs/remotes/origin/"+b)
+		switch {
+		case r == "" || isAncestor(r, l):
+			push = append(push, b)
+		case isAncestor(l, r) && b == cur:
+			if err := gitLoud("merge", "-q", "--ff-only", r); err != nil {
+				return nil, err
+			}
+		case isAncestor(l, r):
+			if _, err := git("update-ref", "refs/heads/"+b, r, l); err != nil {
+				return nil, err
+			}
+		default:
+			fmt.Fprintf(out, "branch %s diverged from origin, not pushed; merge or rebase it\n", b)
+		}
+	}
+	return push, nil
+}
+
+func isAncestor(a, b string) bool {
+	_, err := git("merge-base", "--is-ancestor", a, b)
+	return err == nil
+}
+
+// replay re-commits the local-only events of a PR on top of the remote chain.
+func replay(id int, remote, local string) error {
+	shas, err := git("rev-list", "--reverse", remote+".."+local)
+	if err != nil {
+		return err
+	}
+	tip := remote
+	for _, sha := range strings.Fields(shas) {
+		msg, err := git("log", "-1", "--format=%B", sha)
+		if err != nil {
+			return err
+		}
+		tree, _ := emptyTree()
+		if tip, err = git("commit-tree", tree, "-p", tip, "-m", msg); err != nil {
+			return err
+		}
+	}
+	_, err = git("update-ref", prRef(id), tip, local)
+	return err
+}
