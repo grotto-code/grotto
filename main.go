@@ -47,6 +47,7 @@ const usage = `usage:
   grotto pr close <id>
   grotto log [-n N]
   grotto sync
+  grotto mirror <remote or url>
 `
 
 func main() {
@@ -109,6 +110,8 @@ func run(args []string, out io.Writer) error {
 		return activity(rest, out)
 	case cmd == "sync":
 		return syncRefs(out)
+	case cmd == "mirror" && len(rest) == 1:
+		return mirror(rest[0], out)
 	}
 	return errors.New(usage)
 }
@@ -561,38 +564,10 @@ func activity(args []string, out io.Writer) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	type line struct{ t, s string }
-	var lines []line
-	ids, err := prIDs(prRefs)
+	lines, err := activityLines(func(a string) string { return a })
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		p, err := loadPR(id)
-		if err != nil {
-			return err
-		}
-		for _, ev := range p.Events {
-			s := fmt.Sprintf("%s %s PR #%d", ev.Author, ev.Type, id)
-			if ev.Type == "create" {
-				s += ": " + ev.Title
-			}
-			lines = append(lines, line{ev.Time, s})
-		}
-	}
-	tips, err := git("for-each-ref", "--format=%(committerdate:iso-strict)\t%(refname:short) @ %(objectname:short) %(subject)", "refs/heads/")
-	if err != nil {
-		return err
-	}
-	for _, l := range strings.Split(tips, "\n") {
-		if t, s, ok := strings.Cut(l, "\t"); ok {
-			if tt, err := time.Parse(time.RFC3339, t); err == nil {
-				t = tt.UTC().Format(time.RFC3339) // same format as events so they sort together
-			}
-			lines = append(lines, line{t, "branch " + s})
-		}
-	}
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].t > lines[j].t })
 	for i, l := range lines {
 		if i == *n {
 			break
@@ -600,6 +575,44 @@ func activity(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s  %s\n", l.t, l.s)
 	}
 	return nil
+}
+
+type activityLine struct{ t, s string }
+
+// activityLines is every PR event and branch tip, newest first; who formats each author
+func activityLines(who func(string) string) ([]activityLine, error) {
+	var lines []activityLine
+	ids, err := prIDs(prRefs)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		p, err := loadPR(id)
+		if err != nil {
+			return nil, err
+		}
+		for _, ev := range p.Events {
+			s := fmt.Sprintf("%s %s PR #%d", who(ev.Author), ev.Type, id)
+			if ev.Type == "create" {
+				s += ": " + ev.Title
+			}
+			lines = append(lines, activityLine{ev.Time, s})
+		}
+	}
+	tips, err := git("for-each-ref", "--format=%(committerdate:iso-strict)\t%(refname:short) @ %(objectname:short) %(subject)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range strings.Split(tips, "\n") {
+		if t, s, ok := strings.Cut(l, "\t"); ok {
+			if tt, err := time.Parse(time.RFC3339, t); err == nil {
+				t = tt.UTC().Format(time.RFC3339) // same format as events so they sort together
+			}
+			lines = append(lines, activityLine{t, "branch " + s})
+		}
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].t > lines[j].t })
+	return lines, nil
 }
 
 // ---- sync ----

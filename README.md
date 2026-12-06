@@ -28,6 +28,7 @@ grotto pr merge <id>                  # local git merge --no-ff head into base, 
 grotto pr close <id>
 grotto log [-n 30]                    # PR events and branch tips, newest first
 grotto sync                           # fetch, merge PR logs, fast-forward branches, push
+grotto mirror <remote or url>         # push branches and tags to GitHub or Codeberg, plus PRs and activity as Markdown on branch grotto-activity
 ```
 
 ## Large files (Git LFS)
