@@ -156,3 +156,35 @@ func TestShowProgress(t *testing.T) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
+
+// A clone of a remote without HEAD (like gcrypt) has an empty master; checkoutDefault picks main.
+func TestCheckoutDefault(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	sh := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	sh(root, "init", "-q", "-b", "main", src)
+	os.WriteFile(filepath.Join(src, "README"), []byte("hi"), 0o644)
+	sh(src, "add", "README")
+	sh(src, "commit", "-qm", "first")
+	sh(root, "init", "-q", "-b", "master", dst)
+	sh(dst, "remote", "add", "origin", src)
+	sh(dst, "fetch", "-q", "origin")
+	if err := checkoutDefault(dst); err != nil {
+		t.Fatal(err)
+	}
+	if b := sh(dst, "branch", "--show-current"); b != "main" {
+		t.Fatalf("on %q, want main", b)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "README")); err != nil {
+		t.Fatal("README not checked out")
+	}
+}

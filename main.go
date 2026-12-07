@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,7 @@ const usage = `usage:
   grotto sync
   grotto mirror <remote or url>
   grotto mirror --repo <drive repo> <remote or url>
+  grotto migrate-github <owner/repo>
 `
 
 func main() {
@@ -112,6 +114,8 @@ func run(args []string, out io.Writer) error {
 		return auth(rest, os.Stdin, out)
 	case cmd == "pair" && len(rest) == 0:
 		return pair(out)
+	case cmd == "migrate-github":
+		return migrateGitHub(rest, os.Stdin, out)
 	case cmd == "migrate":
 		return migrate(rest, os.Stdin, out)
 	case cmd == "lfs-agent":
@@ -243,6 +247,9 @@ func repoURL(repo string) string {
 	if strings.Contains(repo, "::") || strings.Contains(repo, "://") {
 		return repo
 	}
+	if slug, ok := strings.CutPrefix(repo, "github:"); ok {
+		return githubURL(slug)
+	}
 	return "grotto::" + base() + "/" + repo
 }
 
@@ -294,6 +301,9 @@ func clone(args []string) error {
 	if err := gitLoud("-C", dir, "fetch", "origin", "refs/grotto/*:refs/grotto/*"); err != nil {
 		return err
 	}
+	if err := checkoutDefault(dir); err != nil {
+		return err
+	}
 	if attrs, _ := os.ReadFile(path.Join(dir, ".gitattributes")); strings.Contains(string(attrs), "filter=lfs") {
 		if err := lfsInit(dir); err != nil {
 			return err
@@ -301,6 +311,25 @@ func clone(args []string) error {
 		return gitLoud("-C", dir, "lfs", "pull")
 	}
 	return nil
+}
+
+// gcrypt remotes carry no HEAD, so git clone leaves an empty master; check out main, master or the first branch
+func checkoutDefault(dir string) error {
+	if _, err := git("-C", dir, "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+		return nil
+	}
+	out, _ := git("-C", dir, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin")
+	branches := strings.Fields(out)
+	if len(branches) == 0 {
+		return nil
+	}
+	pick := branches[0]
+	for _, b := range []string{"master", "main"} {
+		if slices.Contains(branches, b) {
+			pick = b
+		}
+	}
+	return gitLoud("-C", dir, "checkout", pick)
 }
 
 var warned bool
