@@ -24,3 +24,15 @@ func TestOfferDriveTrashKeeps(t *testing.T) {
 		}
 	}
 }
+
+// a forced push prefixes every refspec, since the helper refuses non fast-forward updates otherwise
+func TestPushArgsForce(t *testing.T) {
+	for _, a := range pushArgs([]string{"main"}, true)[2:] {
+		if !strings.HasPrefix(a, "+") {
+			t.Fatalf("refspec %s is not forced", a)
+		}
+	}
+	if got := pushArgs([]string{"main"}, false)[2]; got != "main" {
+		t.Fatalf("plain push changed the refspec to %s", got)
+	}
+}

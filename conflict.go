@@ -134,7 +134,7 @@ func push(args []string, in io.Reader, out io.Writer) error {
 		branches = args
 	}
 	if flag == "f" {
-		return pushAll(branches)
+		return pushForced(branches)
 	}
 	bad, err := diverged(branches)
 	if err != nil {
@@ -165,7 +165,7 @@ func push(args []string, in io.Reader, out io.Writer) error {
 		if line, _ := r.ReadString('\n'); strings.TrimSpace(line) != "force" {
 			return errors.New("push aborted")
 		}
-		return pushAll(branches)
+		return pushForced(branches)
 	default:
 		return errors.New("push aborted")
 	}

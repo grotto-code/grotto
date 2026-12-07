@@ -343,20 +343,37 @@ func warnDontExit() {
 }
 
 // pushAll pushes the given branches (nil = all) and every refs/grotto ref.
-func pushAll(branches []string) error {
-	warnDontExit()
-	// one push for branches and PR refs: each gcrypt push pays a full manifest fetch and upload round
-	args := append([]string{"push", "origin"}, branches...)
-	if branches == nil {
-		args = append(args, "refs/heads/*:refs/heads/*")
-	}
-	if refs, _ := git("for-each-ref", "refs/grotto/"); refs != "" {
-		args = append(args, "refs/grotto/*:refs/grotto/*") // an unmatched glob refspec makes git fail
-	}
-	if len(args) == 2 {
+func pushAll(branches []string) error { return runPush(pushArgs(branches, false)) }
+
+// pushForced replaces what the remote has; the grotto helper refuses non fast-forward refspecs without +
+func pushForced(branches []string) error { return runPush(pushArgs(branches, true)) }
+
+func runPush(args []string) error {
+	if args == nil {
 		return nil
 	}
 	return gitProgress(args...)
+}
+
+func pushArgs(branches []string, force bool) []string {
+	warnDontExit()
+	// one push for branches and PR refs: each gcrypt push pays a full manifest fetch and upload round
+	specs := slices.Clone(branches)
+	if branches == nil {
+		specs = append(specs, "refs/heads/*:refs/heads/*")
+	}
+	if refs, _ := git("for-each-ref", "refs/grotto/"); refs != "" {
+		specs = append(specs, "refs/grotto/*:refs/grotto/*") // an unmatched glob refspec makes git fail
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	for i := range specs {
+		if force {
+			specs[i] = "+" + specs[i]
+		}
+	}
+	return append([]string{"push", "origin"}, specs...)
 }
 
 // ---- events ----
